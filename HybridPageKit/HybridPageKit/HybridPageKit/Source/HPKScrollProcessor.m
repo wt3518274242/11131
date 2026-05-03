@@ -80,12 +80,27 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
 @implementation HPKScrollProcessor
 
 - (void)dealloc {
-    //回收scrollView上全部component views
-    [[HPKCommonViewPool sharedInstance] enqueueAllComponentViewsOfSuperView:self.scrollView];
-
-    [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentSize];
-    [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentOffset];
- 
+    HPKInfoLog(@"HPKScrollProcessor:dealloc 开始");
+    
+    // 校正解绑时序：
+    // 1. 先移除 KVO observer（防止 view 回收时触发 KVO 导致崩溃）
+    // 2. 再回收 scrollView 上的所有 component views
+    // 3. 最后置空所有属性
+    
+    // 先移除 KVO observer
+    if (self.scrollView) {
+        [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentSize];
+        [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentOffset];
+        HPKInfoLog(@"HPKScrollProcessor:dealloc 已移除 KVO observer");
+    }
+    
+    // 再回收 scrollView 上的所有 component views
+    if (self.scrollView) {
+        [[HPKCommonViewPool sharedInstance] enqueueAllComponentViewsOfSuperView:self.scrollView];
+        HPKInfoLog(@"HPKScrollProcessor:dealloc 已回收所有 component views");
+    }
+    
+    // 最后置空所有属性
     _scrollView = nil;
     _scrollDelegateBlock = nil;
 
@@ -95,6 +110,8 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
     _scrollableComponentViews = nil;
     _componentsOriginalTop = nil;
     _onScrollViewComponentViews = nil;
+    
+    HPKInfoLog(@"HPKScrollProcessor:dealloc 完成");
 }
 
 - (instancetype)initWithScrollView:(__kindof UIScrollView *)scrollView

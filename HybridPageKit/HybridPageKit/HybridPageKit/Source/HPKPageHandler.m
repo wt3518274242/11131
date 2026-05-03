@@ -101,15 +101,30 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
 }
 
 - (void)dealloc {
-    self.weakController = nil;
-    self.containerScrollView = nil;
+    HPKInfoLog(@"HPKPageHandler:dealloc 开始");
+    
+    // 校正解绑时序：
+    // 1. 先移除通知 observer
+    // 2. 然后置空 scrollHandler（它们的 dealloc 会处理自己的 KVO 和 view 回收）
+    // 3. 最后置空其他属性
+    
+    // 先移除通知 observer
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    HPKInfoLog(@"HPKPageHandler:dealloc 已移除通知 observer");
+    
+    // 置空 scrollHandler（它们的 dealloc 会按正确顺序处理 KVO 和 view 回收）
     self.webViewScrollHandler = nil;
     self.contentViewScrollHandler = nil;
+    HPKInfoLog(@"HPKPageHandler:dealloc 已置空 scrollHandler");
+    
+    // 最后置空其他属性
+    self.weakController = nil;
+    self.containerScrollView = nil;
     self.componentControllerMap = nil;
     self.componentControllers = nil;
     self.extensionDelegate = nil;
-    //noti and KVO
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    
+    HPKInfoLog(@"HPKPageHandler:dealloc 完成");
 }
 
 #pragma mark - public method

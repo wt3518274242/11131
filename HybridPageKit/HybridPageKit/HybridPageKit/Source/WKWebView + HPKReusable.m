@@ -77,20 +77,56 @@
 - (void)componentViewWillLeavePool {
     self.reusedTimes += 1;
     [self _clearBackForwardList];
+    
+    HPKInfoLog(@"WKWebView+HPKReusable:WebView离开回收池 class:%@, reusedTimes:%ld",
+               NSStringFromClass([self class]), (long)self.reusedTimes);
 }
 
 - (void)componentViewWillEnterPool {
+    HPKInfoLog(@"WKWebView+HPKReusable:WebView进入回收池 class:%@, 开始清理...", NSStringFromClass([self class]));
+    
     self.holderObject = nil;
     self.scrollView.delegate = nil;
     self.scrollView.scrollEnabled = YES;
+    
     [self stopLoading];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
+    
+    CGPoint oldOffset = self.scrollView.contentOffset;
+    CGSize oldContentSize = self.scrollView.contentSize;
+    
+    // 修复高度错位：重置 scrollView 的 contentOffset 和 contentSize
+    self.scrollView.contentOffset = CGPointZero;
+    if (!CGSizeEqualToSize(self.scrollView.contentSize, CGSizeZero)) {
+        self.scrollView.contentSize = CGSizeZero;
+    }
+    
+    HPKInfoLog(@"WKWebView+HPKReusable:重置scrollView状态 oldOffset:%.1f,%.1f, oldContentSize:%.1f,%.1f",
+               oldOffset.x, oldOffset.y, oldContentSize.width, oldContentSize.height);
+    
+    // 修复残影问题：使用 JavaScript 清空页面内容
+    // 先尝试通过 JavaScript 清空，再加载空页面
+    NSString *clearScript = @"document.body.innerHTML = ''; document.documentElement.innerHTML = ''; window.scrollTo(0, 0);";
+    [self evaluateJavaScript:clearScript completionHandler:^(id _Nullable result, NSError * _Nullable error) {
+        if (error) {
+            HPKErrorLog(@"WKWebView+HPKReusable:清空页面内容失败 error:%@", error);
+        } else {
+            HPKInfoLog(@"WKWebView+HPKReusable:清空页面内容成功");
+        }
+    }];
+    
     NSString *reuseLoadUrl = [[HPKPageManager sharedInstance] webViewReuseLoadUrlStr];
     if (reuseLoadUrl && reuseLoadUrl.length > 0) {
+        HPKInfoLog(@"WKWebView+HPKReusable:加载复用URL:%@", reuseLoadUrl);
         [self loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:reuseLoadUrl]]];
     } else {
-        [self loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@""]]];
+        HPKInfoLog(@"WKWebView+HPKReusable:加载空页面");
+        // 使用 about:blank 代替空字符串，更可靠地清空页面
+        NSURLRequest *blankRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:@"about:blank"]];
+        [self loadRequest:blankRequest];
     }
+    
+    HPKInfoLog(@"WKWebView+HPKReusable:WebView进入回收池完成 class:%@", NSStringFromClass([self class]));
 }
 
 #pragma mark - clear backForwardList
