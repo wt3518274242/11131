@@ -80,12 +80,27 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
 @implementation HPKScrollProcessor
 
 - (void)dealloc {
-    //回收scrollView上全部component views
-    [[HPKCommonViewPool sharedInstance] enqueueAllComponentViewsOfSuperView:self.scrollView];
-
-    [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentSize];
-    [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentOffset];
- 
+    HPKInfoLog(@"HPKScrollProcessor:dealloc 开始");
+    
+    // 校正解绑时序：
+    // 1. 先移除 KVO observer（防止 view 回收时触发 KVO 导致崩溃）
+    // 2. 再回收 scrollView 上的所有 component views
+    // 3. 最后置空所有属性
+    
+    // 先移除 KVO observer
+    if (self.scrollView) {
+        [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentSize];
+        [self.scrollView safeRemoveObserver:self keyPath:kHPKScrollViewContentOffset];
+        HPKInfoLog(@"HPKScrollProcessor:dealloc 已移除 KVO observer");
+    }
+    
+    // 再回收 scrollView 上的所有 component views
+    if (self.scrollView) {
+        [[HPKCommonViewPool sharedInstance] enqueueAllComponentViewsOfSuperView:self.scrollView];
+        HPKInfoLog(@"HPKScrollProcessor:dealloc 已回收所有 component views");
+    }
+    
+    // 最后置空所有属性
     _scrollView = nil;
     _scrollDelegateBlock = nil;
 
@@ -95,6 +110,8 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
     _scrollableComponentViews = nil;
     _componentsOriginalTop = nil;
     _onScrollViewComponentViews = nil;
+    
+    HPKInfoLog(@"HPKScrollProcessor:dealloc 完成");
 }
 
 - (instancetype)initWithScrollView:(__kindof UIScrollView *)scrollView
@@ -140,7 +157,14 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
     CGFloat preparedTopLine = visibleTopLine - [HPKPageManager sharedInstance].componentsPrepareWorkRange;
     CGFloat preparedBottomLine = visibleBottomLine + [HPKPageManager sharedInstance].componentsPrepareWorkRange;
 
-    //根据新位置进行赋值
+    HPKInfoLog(@"HPKScrollProcessor:_detailComponentsDidUpdateWithOffsetTop offsetTop:%.1f, visibleRange:[%.1f, %.1f], prepareRange:[%.1f, %.1f], forceLayout:%@",
+               offsetTop, visibleTopLine, visibleBottomLine, preparedTopLine, preparedBottomLine, forceLayout ? @"YES" : @"NO");
+
+    NSMutableArray<HPKModel *> *visibleModels = [NSMutableArray array];
+    NSMutableArray<HPKModel *> *prepareModels = [NSMutableArray array];
+    NSMutableArray<HPKModel *> *noneModels = [NSMutableArray array];
+
+    //根据新位置进行赋值，并按优先级分组
     for (HPKModel *model in _allComponentsModels.objectEnumerator) {
         CGPoint componentOrigin = [model componentFrame].origin;
         CGSize componentSize = [model componentFrame].size;
@@ -149,63 +173,84 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
             //in visible
             if (componentOrigin.y + componentSize.height > visibleTopLine && componentOrigin.y < visibleBottomLine) {
                 model.componentNewState = kHPKStateVisible;
+                [visibleModels addObject:model];
             } else {
                 model.componentNewState = kHPKStatePrepare;
+                [prepareModels addObject:model];
             }
         } else {
             model.componentNewState = kHPKStateNone;
+            [noneModels addObject:model];
         }
     }
 
-    //对比新旧位置，发送通知
-    for (HPKModel *model in _allComponentsModels.objectEnumerator) {
-        NSString *modelIndex = [model componentIndex];
+    HPKInfoLog(@"HPKScrollProcessor:组件状态分组 - visible:%ld, prepare:%ld, none:%ld",
+               (long)visibleModels.count, (long)prepareModels.count, (long)noneModels.count);
 
-        if (forceLayout) {
-            HPKView *view = [_onScrollViewComponentViews objectForKey:modelIndex];
-            view.frame = [model componentFrame];
-        }
+    //按优先级处理：先处理可见区域，再处理准备区域，最后处理不可见区域
+    //这样可以确保首屏组件优先调度，减少混排抖动
+    NSArray *priorityOrderedModels = @[visibleModels, prepareModels, noneModels];
+    NSArray *priorityNames = @[@"visible", @"prepare", @"none"];
 
-        if (model.componentNewState == model.componentOldState) {
-            if (forceLayout && model.componentNewState != kHPKStateNone) {
-                //强制更新
-                [self _triggerComponentEvent:kHPKScrollEventRelayoutComponentView withModel:model];
+    for (NSInteger priority = 0; priority < priorityOrderedModels.count; priority++) {
+        NSArray *models = priorityOrderedModels[priority];
+        NSString *priorityName = priorityNames[priority];
+
+        for (HPKModel *model in models) {
+            NSString *modelIndex = [model componentIndex];
+
+            if (forceLayout) {
+                HPKView *view = [_onScrollViewComponentViews objectForKey:modelIndex];
+                view.frame = [model componentFrame];
             }
-            continue;
-        }
 
-        if (model.componentNewState == kHPKStateVisible && model.componentOldState == kHPKStatePrepare) {
-            //准备到可见
-            [self _triggerComponentEvent:kHPKScrollEventWillDisplayComponentView withModel:model];
-        } else if (model.componentNewState == kHPKStateVisible && model.componentOldState == kHPKStateNone) {
-            //容错，none到可见
-            [self _dequeueViewOfModel:model];
-            [self _triggerComponentEvent:kHPKScrollEventWillPrepareComponentView withModel:model];
-            [self _triggerComponentEvent:kHPKScrollEventWillDisplayComponentView withModel:model];
-        } else if (model.componentNewState == kHPKStatePrepare && model.componentOldState == kHPKStateNone) {
-            //none到准备
-            [self _dequeueViewOfModel:model];
-            [self _triggerComponentEvent:kHPKScrollEventWillPrepareComponentView withModel:model];
-        } else if (model.componentNewState == kHPKStatePrepare && model.componentOldState == kHPKStateVisible) {
-            //可见到准备
-            [self _triggerComponentEvent:kHPKScrollEventEndDisplayComponentView withModel:model];
-        } else if (model.componentNewState == kHPKStateNone && model.componentOldState == kHPKStatePrepare) {
-            //准备到none
-            [self _triggerComponentEvent:kHPKScrollEventEndPrepareComponentView withModel:model];
-            [self _enqueueViewOfModel:model removeUnReusableView:NO];
-        } else if (model.componentNewState == kHPKStateNone && model.componentOldState == kHPKStateVisible) {
-            //容错，可见到none
-            [self _triggerComponentEvent:kHPKScrollEventEndDisplayComponentView withModel:model];
-            [self _triggerComponentEvent:kHPKScrollEventEndPrepareComponentView withModel:model];
-            [self _enqueueViewOfModel:model removeUnReusableView:NO];
-        } else {
-            //never
+            if (model.componentNewState == model.componentOldState) {
+                if (forceLayout && model.componentNewState != kHPKStateNone) {
+                    //强制更新
+                    HPKInfoLog(@"HPKScrollProcessor:强制重排组件 index:%@, priority:%@, frame:%@",
+                               modelIndex, priorityName, NSStringFromCGRect([model componentFrame]));
+                    [self _triggerComponentEvent:kHPKScrollEventRelayoutComponentView withModel:model];
+                }
+                continue;
+            }
+
+            HPKInfoLog(@"HPKScrollProcessor:组件状态变化 index:%@, priority:%@, oldState:%ld -> newState:%ld, frame:%@",
+                       modelIndex, priorityName, (long)model.componentOldState, (long)model.componentNewState, NSStringFromCGRect([model componentFrame]));
+
+            if (model.componentNewState == kHPKStateVisible && model.componentOldState == kHPKStatePrepare) {
+                //准备到可见
+                [self _triggerComponentEvent:kHPKScrollEventWillDisplayComponentView withModel:model];
+            } else if (model.componentNewState == kHPKStateVisible && model.componentOldState == kHPKStateNone) {
+                //容错，none到可见
+                [self _dequeueViewOfModel:model];
+                [self _triggerComponentEvent:kHPKScrollEventWillPrepareComponentView withModel:model];
+                [self _triggerComponentEvent:kHPKScrollEventWillDisplayComponentView withModel:model];
+            } else if (model.componentNewState == kHPKStatePrepare && model.componentOldState == kHPKStateNone) {
+                //none到准备
+                [self _dequeueViewOfModel:model];
+                [self _triggerComponentEvent:kHPKScrollEventWillPrepareComponentView withModel:model];
+            } else if (model.componentNewState == kHPKStatePrepare && model.componentOldState == kHPKStateVisible) {
+                //可见到准备
+                [self _triggerComponentEvent:kHPKScrollEventEndDisplayComponentView withModel:model];
+            } else if (model.componentNewState == kHPKStateNone && model.componentOldState == kHPKStatePrepare) {
+                //准备到none
+                [self _triggerComponentEvent:kHPKScrollEventEndPrepareComponentView withModel:model];
+                [self _enqueueViewOfModel:model removeUnReusableView:NO];
+            } else if (model.componentNewState == kHPKStateNone && model.componentOldState == kHPKStateVisible) {
+                //容错，可见到none
+                [self _triggerComponentEvent:kHPKScrollEventEndDisplayComponentView withModel:model];
+                [self _triggerComponentEvent:kHPKScrollEventEndPrepareComponentView withModel:model];
+                [self _enqueueViewOfModel:model removeUnReusableView:NO];
+            } else {
+                //never
+            }
+            //赋值新状态
+            model.componentOldState = model.componentNewState;
         }
-        //赋值新状态
-        model.componentOldState = model.componentNewState;
     }
 
     self.isLayouting = NO;
+    HPKInfoLog(@"HPKScrollProcessor:_detailComponentsDidUpdateWithOffsetTop 完成");
 }
 
 #pragma mark - auto calculate frame and layout
@@ -266,6 +311,8 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
     
     _isLayouting = YES;
 
+    HPKInfoLog(@"HPKScrollProcessor:_initAutoCalculateComponentFrame 开始，组件数量:%ld", (long)_allComponentsModels.count);
+
     //根据key排序
     NSArray *sortedKeys = [[[_allComponentsModels keyEnumerator] allObjects] sortedArrayUsingComparator:[self _componentModelsComparator]];
 
@@ -282,15 +329,26 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
 
         CGRect frame = [model componentFrame];
         CGFloat componentHeight = 0.f;
+        CGFloat originalFrameHeight = frame.size.height;
+        BOOL isReusableView = (view == nil);
+
         if (view) {
             // 不需要重用的 计算正确的view height，根据view高度重置model frame
             [self _correctViewHeightWithView:view];
             [model setComponentFrame:CGRectMake(frame.origin.x, componentTop, view.frame.size.width, view.frame.size.height)];
             componentHeight = [self _componentHeight:view];
+            
+            HPKInfoLog(@"HPKScrollProcessor:非重用组件高度计算 index:%@, 原始frame高度:%.1f, 实际计算高度:%.1f, position:%.1f",
+                       key, originalFrameHeight, componentHeight, componentTop);
         } else {
             // 需要重用的 根据model内frame设置
+            // 统一占位策略：使用model中预设的高度作为占位高度
+            // 后续在组件准备/显示时再根据实际内容高度进行回填
             [model setComponentFrame:CGRectMake(frame.origin.x, componentTop, frame.size.width, frame.size.height)];
             componentHeight = frame.size.height;
+            
+            HPKInfoLog(@"HPKScrollProcessor:重用组件占位高度 index:%@, 占位高度:%.1f, position:%.1f",
+                       key, componentHeight, componentTop);
         }
 
         //保存初始位置（滚动前）
@@ -300,6 +358,7 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
         if ([self _componentInnerScrollView:view]) {
             [_scrollableComponentModels setObject:model forKey:key];
             [_scrollableComponentViews setObject:view forKey:key];
+            HPKInfoLog(@"HPKScrollProcessor:检测到可滚动组件 index:%@", key);
         }
 
         componentTop += componentHeight;
@@ -308,15 +367,19 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
 
     //根据subView的contentSize重新设置contentSize
     if (contentSizeHeight != self.scrollView.contentSize.height) {
+        HPKInfoLog(@"HPKScrollProcessor:更新scrollView contentSize 旧高度:%.1f, 新高度:%.1f",
+                   self.scrollView.contentSize.height, contentSizeHeight);
         self.scrollView.contentSize = CGSizeMake(self.scrollView.contentSize.width, contentSizeHeight);
     }
 
     if (self.scrollView.contentOffset.y != 0) {
         //已经滚动的要重新复位下subview中的scrollViews
+        HPKInfoLog(@"HPKScrollProcessor:复位嵌套滚动组件，当前偏移:%.1f", self.scrollView.contentOffset.y);
         [self _layoutNestScrollingComponent];
     }
     
     _isLayouting = NO;
+    HPKInfoLog(@"HPKScrollProcessor:_initAutoCalculateComponentFrame 完成，总高度:%.1f", contentSizeHeight);
 }
 
 #pragma mark -  private
@@ -325,13 +388,19 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
     return ({
         HPKView *view = [self _getUnResuableViewWithModel:model];
         NSString *componentIndex = [model componentIndex];
+        CGRect modelFrame = [model componentFrame];
+        
         if (view) {
+            // 非重用组件
             if (![view isDescendantOfView:_scrollView]) {
                 [_scrollView addSubview:view];
                 [self _bringScrollViewIndicatorToFront];
             }
             [_onScrollViewComponentViews setObject:view forKey:componentIndex];
+            HPKInfoLog(@"HPKScrollProcessor:获取非重用组件 index:%@, frame:%@",
+                       componentIndex, NSStringFromCGRect(modelFrame));
         } else {
+            // 重用组件
             //防止刷新直接更换Model有重复view
             view = [_onScrollViewComponentViews objectForKey:componentIndex];
             if (!view) {
@@ -341,11 +410,15 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
                 [_scrollView addSubview:view];
                 [self _bringScrollViewIndicatorToFront];
                 [_onScrollViewComponentViews setObject:view forKey:componentIndex];
+                HPKInfoLog(@"HPKScrollProcessor:从复用池获取组件 index:%@, class:%@, frame:%@",
+                           componentIndex, NSStringFromClass(viewCls), NSStringFromCGRect(modelFrame));
             } else {
                 [[HPKCommonViewPool sharedInstance] resetVisibleComponentViewState:view];
+                HPKInfoLog(@"HPKScrollProcessor:重置已存在的重用组件 index:%@, frame:%@",
+                           componentIndex, NSStringFromCGRect(modelFrame));
             }
         }
-        view.frame = [model componentFrame];
+        view.frame = modelFrame;
         [_visibleComponentViews setObject:view forKey:componentIndex];
         view;
     });
@@ -373,20 +446,31 @@ static inline SEL _getHPKScrollProtocolByEventType(HPKScrollEvent event) {
 
 - (void)_enqueueViewOfModel:(HPKModel *)model removeUnReusableView:(BOOL)removeUnReusableView {
     NSString *componentIndex = [model componentIndex];
-    if ([self _getUnResuableViewWithModel:model]) {
+    HPKView *unReusableView = [self _getUnResuableViewWithModel:model];
+    
+    if (unReusableView) {
         //滚动时，重用view不回收
         if (removeUnReusableView) {
-            HPKView *view = [self _getUnResuableViewWithModel:model];
+            HPKView *view = unReusableView;
             [view removeFromSuperview];
             [view setComponentViewId:@""];
             [_onScrollViewComponentViews removeObjectForKey:componentIndex];
+            HPKInfoLog(@"HPKScrollProcessor:回收非重用组件 index:%@, removeUnReusableView:%@",
+                       componentIndex, removeUnReusableView ? @"YES" : @"NO");
+        } else {
+            HPKInfoLog(@"HPKScrollProcessor:非重用组件保持不回收 index:%@", componentIndex);
         }
     } else {
         HPKView *view = [_visibleComponentViews objectForKey:[model componentIndex]];
-        [view removeFromSuperview];
-        [view setComponentViewId:@""];
-        [[HPKCommonViewPool sharedInstance] enqueueComponentView:view];
-        [_onScrollViewComponentViews removeObjectForKey:componentIndex];
+        if (view) {
+            [view removeFromSuperview];
+            [view setComponentViewId:@""];
+            [[HPKCommonViewPool sharedInstance] enqueueComponentView:view];
+            [_onScrollViewComponentViews removeObjectForKey:componentIndex];
+            HPKInfoLog(@"HPKScrollProcessor:回收重用组件到复用池 index:%@", componentIndex);
+        } else {
+            HPKErrorLog(@"HPKScrollProcessor:回收重用组件时未找到view index:%@", componentIndex);
+        }
     }
     [_visibleComponentViews removeObjectForKey:componentIndex];
 }

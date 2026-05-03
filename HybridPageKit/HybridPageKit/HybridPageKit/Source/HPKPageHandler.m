@@ -101,15 +101,30 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
 }
 
 - (void)dealloc {
-    self.weakController = nil;
-    self.containerScrollView = nil;
+    HPKInfoLog(@"HPKPageHandler:dealloc 开始");
+    
+    // 校正解绑时序：
+    // 1. 先移除通知 observer
+    // 2. 然后置空 scrollHandler（它们的 dealloc 会处理自己的 KVO 和 view 回收）
+    // 3. 最后置空其他属性
+    
+    // 先移除通知 observer
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    HPKInfoLog(@"HPKPageHandler:dealloc 已移除通知 observer");
+    
+    // 置空 scrollHandler（它们的 dealloc 会按正确顺序处理 KVO 和 view 回收）
     self.webViewScrollHandler = nil;
     self.contentViewScrollHandler = nil;
+    HPKInfoLog(@"HPKPageHandler:dealloc 已置空 scrollHandler");
+    
+    // 最后置空其他属性
+    self.weakController = nil;
+    self.containerScrollView = nil;
     self.componentControllerMap = nil;
     self.componentControllers = nil;
     self.extensionDelegate = nil;
-    //noti and KVO
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    
+    HPKInfoLog(@"HPKPageHandler:dealloc 完成");
 }
 
 #pragma mark - public method
@@ -200,7 +215,12 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
         __strong typeof(_self) self = _self;
         CGSize newSize = [newValue CGSizeValue];
         CGSize oldSize = [oldValue CGSizeValue];
+        
+        HPKInfoLog(@"HPKPageHandler:WebView contentSize变化 oldSize:%.1fx%.1f, newSize:%.1fx%.1f",
+                   oldSize.width, oldSize.height, newSize.width, newSize.height);
+        
         if (!CGSizeEqualToSize(oldSize, newSize)) {
+            HPKInfoLog(@"HPKPageHandler:触发重排 - relayoutWithWebComponentChange 和 relayoutWithComponentChange");
             [self relayoutWithWebComponentChange];
             [self relayoutWithComponentChange];
         }
@@ -253,6 +273,7 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
 
 - (void)layoutWithWebComponentModels:(NSArray<HPKModel *> *)componentModels {
     if (!componentModels || componentModels.count <= 0) {
+        HPKInfoLog(@"HPKPageHandler:layoutWithWebComponentModels 组件数量为0");
         if (_extensionDelegate) {
             //如果使用delegate扩展，广播方法
             [_extensionDelegate triggerRelayoutWebComponentEvent];
@@ -261,10 +282,12 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
     }
 
     self.webComponentModels = componentModels;
+    HPKInfoLog(@"HPKPageHandler:layoutWithWebComponentModels 开始，组件数量:%ld", (long)componentModels.count);
 
     NSString *jsStr = [self _detectComponentsFrameJS];
 
     if (!jsStr || jsStr.length <= 0) {
+        HPKErrorLog(@"HPKPageHandler:layoutWithWebComponentModels 获取检测组件frame的JS失败");
         return;
     }
 
@@ -272,11 +295,15 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
         __unused __attribute__((objc_ownership(strong))) __typeof__(self) self_retain_ = self;
 
         if (![result isKindOfClass:[NSArray class]]) {
+            HPKErrorLog(@"HPKPageHandler:layoutWithWebComponentModels JS执行结果不是数组类型");
             return;
         }
 
         NSArray *componentsFrameArray = (NSArray *)result;
+        HPKInfoLog(@"HPKPageHandler:layoutWithWebComponentModels 检测到DOM组件数量:%ld", (long)componentsFrameArray.count);
 
+        NSMutableArray *updatedComponents = [NSMutableArray array];
+        
         for (NSObject *frameInfoObj in componentsFrameArray) {
             if (![frameInfoObj isKindOfClass:[NSDictionary class]]) {
                 continue;
@@ -295,11 +322,20 @@ static inline SEL _getHPKControllerProtocolByEventType(HPKControllerEvent event)
             [self.webComponentModels enumerateObjectsUsingBlock:^(NSObject<HPKModelProtocol> *_Nonnull obj, NSUInteger idx, BOOL *_Nonnull stop) {
                 HPKModel *model = obj;
                 if (componentId && [[model componentIndex] isEqualToString:componentId]) {
+                    CGRect oldFrame = [model componentFrame];
                     [model setComponentFrame:componentRect];
+                    
+                    HPKInfoLog(@"HPKPageHandler:Web组件高度回填 index:%@, 旧frame:%@, 新frame:%@",
+                               componentId, NSStringFromCGRect(oldFrame), NSStringFromCGRect(componentRect));
+                    
+                    [updatedComponents addObject:componentId];
                     *stop = YES;
                 }
             }];
         }
+        
+        HPKInfoLog(@"HPKPageHandler:layoutWithWebComponentModels 完成高度回填，更新组件数量:%ld", (long)updatedComponents.count);
+        
         [self.webViewScrollHandler layoutWithComponentModels:self.webComponentModels];
     }];
 

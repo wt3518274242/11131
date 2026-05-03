@@ -34,16 +34,36 @@
 IMP_HPKViewProtocol()
 
 - (void)dealloc {
+    HPKInfoLog(@"HPKWebView:dealloc 开始 class:%@", NSStringFromClass([self class]));
+    
+    // 校正解绑时序：先停止加载，再移除 KVO，最后置空 delegate
+    [self stopLoading];
+    
+    // 移除 scrollView 上的所有 KVO 观察者
+    [self.scrollView safeRemoveAllObserver];
+    
+    // 移除所有 navigation delegate
+    [self removeAllSecondaryNavigationDelegates];
+    [self setMainNavigationDelegate:nil];
+    
+    // 置空 delegate
     [super setNavigationDelegate:nil];
     [super setUIDelegate:nil];
     self.scrollView.delegate = nil;
-    [self stopLoading];
-    [self removeAllSecondaryNavigationDelegates];
-    [self setMainNavigationDelegate:nil];
+    
+    // 重置 scrollView 状态
+    self.scrollView.contentOffset = CGPointZero;
+    if (!CGSizeEqualToSize(self.scrollView.contentSize, CGSizeZero)) {
+        self.scrollView.contentSize = CGSizeZero;
+    }
+    
+    HPKInfoLog(@"HPKWebView:dealloc 完成 class:%@", NSStringFromClass([self class]));
 }
 
 - (void)setInvalidForReuse:(BOOL)invalidForReuse {
     [super setInvalid:invalidForReuse];
+    HPKInfoLog(@"HPKWebView:设置失效标记 class:%@, invalid:%@",
+               NSStringFromClass([self class]), invalidForReuse ? @"YES" : @"NO");
 }
 
 - (BOOL)invalidForReuse {
@@ -52,13 +72,24 @@ IMP_HPKViewProtocol()
 
 - (void)componentViewWillLeavePool {
     [super componentViewWillLeavePool];
+    HPKInfoLog(@"HPKWebView:离开回收池 class:%@, reusedTimes:%ld",
+               NSStringFromClass([self class]), (long)self.reusedTimes);
 }
 
 - (void)componentViewWillEnterPool {
-    [super componentViewWillEnterPool];
-    [self setMainNavigationDelegate:nil];
-    [self removeAllSecondaryNavigationDelegates];
+    HPKInfoLog(@"HPKWebView:进入回收池 class:%@, 开始清理...", NSStringFromClass([self class]));
+    
+    // 校正解绑时序：先移除 KVO，再移除 delegate
     [self.scrollView safeRemoveAllObserver];
+    
+    // 移除所有 navigation delegate
+    [self removeAllSecondaryNavigationDelegates];
+    [self setMainNavigationDelegate:nil];
+    
+    // 调用父类方法进行进一步清理
+    [super componentViewWillEnterPool];
+    
+    HPKInfoLog(@"HPKWebView:进入回收池完成 class:%@", NSStringFromClass([self class]));
 }
 
 - (void)clearBackForwardList {
