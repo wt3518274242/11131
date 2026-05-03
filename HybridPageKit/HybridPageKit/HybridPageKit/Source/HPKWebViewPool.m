@@ -76,11 +76,19 @@
         return nil;
     }
 
+    HPKInfoLog(@"HPKWebViewPool:开始获取WebView class:%@, holder:%@",
+               NSStringFromClass(webViewClass), webViewHolder);
+
     //auto recycle
     [self _tryCompactWeakHolderOfWebView];
 
     __kindof HPKWebView *dequeueWebView = [self _getWebViewWithClass:webViewClass];
     dequeueWebView.holderObject = webViewHolder;
+    
+    HPKInfoLog(@"HPKWebViewPool:获取WebView完成 class:%@, reusedTimes:%ld, isNew:%@",
+               NSStringFromClass(webViewClass), (long)dequeueWebView.reusedTimes,
+               (dequeueWebView.reusedTimes == 0) ? @"YES" : @"NO");
+    
     return dequeueWebView;
 }
 
@@ -89,10 +97,20 @@
         HPKErrorLog(@"HPKViewPool enqueue with invalid view:%@", webView);
         return;
     }
+    
+    HPKInfoLog(@"HPKWebViewPool:开始回收WebView class:%@, reusedTimes:%ld, invalid:%@",
+               NSStringFromClass([webView class]), (long)webView.reusedTimes,
+               webView.invalid ? @"YES" : @"NO");
+    
     [webView removeFromSuperview];
     if (webView.reusedTimes >= [[HPKPageManager sharedInstance] webViewMaxReuseTimes] || webView.invalid) {
+        HPKInfoLog(@"HPKWebViewPool:WebView达到最大复用次数或已失效，直接移除 class:%@, reusedTimes:%ld, maxReuseTimes:%ld",
+                   NSStringFromClass([webView class]), (long)webView.reusedTimes,
+                   (long)[[HPKPageManager sharedInstance] webViewMaxReuseTimes]);
         [self removeReusableWebView:webView];
     } else {
+        HPKInfoLog(@"HPKWebViewPool:WebView回收到复用池 class:%@, reusedTimes:%ld",
+                   NSStringFromClass([webView class]), (long)webView.reusedTimes);
         [self _recycleWebView:webView];
     }
 }
